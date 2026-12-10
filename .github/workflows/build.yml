@@ -1,3 +1,4 @@
+
 name: Build SKARLET VISUALS 1.3V
 
 on:
@@ -21,10 +22,6 @@ jobs:
           distribution: temurin
           java-version: '21'
 
-      - name: Install Python
-        run: |
-          python3 --version
-
       - name: Find and extract source ZIP
         shell: bash
         run: |
@@ -35,22 +32,21 @@ jobs:
           ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: Source ZIP not found."
+            echo "ERROR: Source ZIP not found"
             exit 1
           fi
 
-          echo "Using source archive: $ZIP"
+          echo "Source ZIP: $ZIP"
           unzip -q "$ZIP" -d archive
 
           SOURCE=$(find archive -type f -name '*sources*.jar' | head -n 1)
 
           if [ -z "$SOURCE" ]; then
-            echo "ERROR: Sources JAR not found."
+            echo "ERROR: Sources JAR not found"
             find archive -type f
             exit 1
           fi
 
-          echo "Using sources: $SOURCE"
           unzip -q "$SOURCE" -d project/unpacked
 
           test -f project/unpacked/fabric.mod.json
@@ -81,11 +77,21 @@ jobs:
             -o yarn-mappings.jar
 
           mkdir -p mappings
-          unzip -q yarn-mappings.jar mappings/mappings.tiny -d mappings
+          unzip -q yarn-mappings.jar -d mappings
 
-          test -f mappings/mappings/mappings.tiny
+          MAPPING_FILE=$(find mappings -name mappings.tiny | head -n 1)
 
-      - name: Convert Intermediary names to Yarn names
+          if [ -z "$MAPPING_FILE" ]; then
+            echo "ERROR: mappings.tiny not found"
+            exit 1
+          fi
+
+          cp "$MAPPING_FILE" mappings.tiny
+
+          echo "Mappings header:"
+          head -n 1 mappings.tiny
+
+      - name: Convert Intermediary sources to Yarn
         shell: bash
         run: |
           set -euo pipefail
@@ -94,23 +100,34 @@ jobs:
           import re
           from pathlib import Path
 
-          mapping_file = Path("mappings/mappings/mappings.tiny")
+          mapping_file = Path("mappings.tiny")
           source_root = Path("project/src/main/java")
 
-          lines = mapping_file.read_text(encoding="utf-8").splitlines()
+          lines = mapping_file.read_text(
+              encoding="utf-8"
+          ).splitlines()
 
           header = lines[0].split("\t")
-          if len(header) < 6 or header[0] != "tiny":
-              raise SystemExit("ERROR: Unsupported Tiny mappings format")
+
+          if len(header) < 5 or header[0] != "tiny":
+              raise SystemExit(
+                  "ERROR: Invalid Tiny v2 header: " + repr(lines[0])
+              )
 
           namespaces = header[3:]
-          if "intermediary" not in namespaces or "named" not in namespaces:
-              raise SystemExit("ERROR: Intermediary or named namespace missing")
+
+          if "intermediary" not in namespaces:
+              raise SystemExit("ERROR: Intermediary namespace missing")
+
+          if "named" not in namespaces:
+              raise SystemExit("ERROR: Named namespace missing")
 
           intermediary_index = namespaces.index("intermediary")
           named_index = namespaces.index("named")
 
-          replacements = {}
+          class_full = {}
+          class_simple = {}
+          member_names = {}
 
           for line in lines[1:]:
               parts = line.split("\t")
@@ -120,39 +137,71 @@ jobs:
 
               if parts[0] == "c":
                   names = parts[1:]
-              elif len(parts) > 2 and parts[1] in ("m", "f"):
+
+                  if len(names) <= max(intermediary_index, named_index):
+                      continue
+
+                  old = names[intermediary_index]
+                  new = names[named_index]
+
+                  if old and new:
+                      class_full[old] = new
+                      class_simple[old.split("/")[-1]] = new.split("/")[-1]
+
+              elif len(parts) > 3 and parts[1] in ("m", "f"):
                   names = parts[3:]
-              else:
-                  continue
 
-              if len(names) <= max(intermediary_index, named_index):
-                  continue
+                  if len(names) <= max(intermediary_index, named_index):
+                      continue
 
-              old = names[intermediary_index]
-              new = names[named_index]
+                  old = names[intermediary_index]
+                  new = names[named_index]
 
-              if old and new and old != new:
-                  if old.startswith(("class_", "method_", "field_")):
-                      replacements[old] = new
+                  if old and new:
+                      member_names[old] = new
 
-          print("Loaded mappings:", len(replacements))
+          if not class_full:
+              raise SystemExit("ERROR: No class mappings loaded")
 
-          pattern = re.compile(
+          print("Classes loaded:", len(class_full))
+          print("Members loaded:", len(member_names))
+
+          fq_pattern = re.compile(
+              r"net/minecraft/[A-Za-z0-9_/$]+"
+          )
+
+          token_pattern = re.compile(
               r"\b(?:class|method|field)_\d+\b"
           )
 
           java_files = list(source_root.rglob("*.java"))
+
           if not java_files:
-              raise SystemExit("ERROR: No Java source files found")
+              raise SystemExit("ERROR: No Java files found")
 
           changed = 0
 
           for path in java_files:
               original = path.read_text(encoding="utf-8")
-              updated = pattern.sub(
-                  lambda match: replacements.get(match.group(0), match.group(0)),
-                  original
+              updated = original
+
+              updated = fq_pattern.sub(
+                  lambda m: class_full.get(m.group(0), m.group(0)),
+                  updated
               )
+
+              def replace_token(match):
+                  token = match.group(0)
+
+                  if token in class_simple:
+                      return class_simple[token]
+
+                  if token in member_names:
+                      return member_names[token]
+
+                  return token
+
+              updated = token_pattern.sub(replace_token, updated)
 
               if updated != original:
                   path.write_text(updated, encoding="utf-8")
@@ -160,6 +209,18 @@ jobs:
 
           print("Java files:", len(java_files))
           print("Files converted:", changed)
+
+          remaining = set()
+
+          for path in java_files:
+              content = path.read_text(encoding="utf-8")
+              remaining.update(token_pattern.findall(content))
+
+          if remaining:
+              print("WARNING: Unconverted identifiers:")
+              for item in sorted(remaining):
+                  print(" ", item)
+
           PY
 
       - name: Create Gradle settings
@@ -230,3 +291,4 @@ jobs:
           path: project/build/libs/*.jar
           if-no-files-found: error
           retention-days: 14
+          
