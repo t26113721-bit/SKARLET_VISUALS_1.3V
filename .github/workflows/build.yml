@@ -1,0 +1,123 @@
+
+name: Build SKARLET VISUALS 1.3V
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Find and extract source ZIP
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mkdir -p archive project/unpacked
+
+          ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)
+
+          if [ -z "$ZIP" ]; then
+            echo "ERROR: Add the source ZIP to the repository root."
+            exit 1
+          fi
+
+          unzip -q "$ZIP" -d archive
+
+          SOURCE=$(find archive -type f -name '*sources*.jar' | head -n 1)
+
+          if [ -z "$SOURCE" ]; then
+            echo "ERROR: Sources JAR not found inside ZIP."
+            exit 1
+          fi
+
+          unzip -q "$SOURCE" -d project/unpacked
+
+          test -f project/unpacked/fabric.mod.json
+
+          mkdir -p project/src/main/java
+          mkdir -p project/src/main/resources
+
+          cp -R project/unpacked/com project/src/main/java/
+          cp -R project/unpacked/assets project/src/main/resources/
+          cp project/unpacked/fabric.mod.json project/src/main/resources/
+
+          if [ -f project/unpacked/skarlet.client.mixins.json ]; then
+            cp project/unpacked/skarlet.client.mixins.json project/src/main/resources/
+          fi
+
+      - name: Create Gradle settings
+        run: |
+          cat > project/settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  maven {
+                      url = 'https://maven.fabricmc.net/'
+                  }
+                  gradlePluginPortal()
+                  mavenCentral()
+              }
+          }
+
+          rootProject.name = 'SKARLET_VISUALS_1.3V'
+          EOF
+
+      - name: Create Gradle build
+        run: |
+          cat > project/build.gradle <<'EOF'
+          plugins {
+              id 'fabric-loom' version '1.9.2'
+          }
+
+          version = '1.3V'
+          group = 'com.skarlet'
+
+          repositories {
+              mavenCentral()
+              maven {
+                  url = 'https://maven.fabricmc.net/'
+              }
+          }
+
+          dependencies {
+              minecraft 'com.mojang:minecraft:1.21.4'
+              mappings 'net.fabricmc:intermediary:1.21.4:v2'
+              modImplementation 'net.fabricmc:fabric-loader:0.16.10'
+              modImplementation 'net.fabricmc.fabric-api:fabric-api:0.119.3+1.21.4'
+          }
+
+          java {
+              sourceCompatibility = JavaVersion.VERSION_21
+              targetCompatibility = JavaVersion.VERSION_21
+          }
+          EOF
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.11'
+
+      - name: Build mod
+        run: gradle -p project clean build --no-daemon
+
+      - name: Upload final JAR
+        uses: actions/upload-artifact@v4
+        with:
+          name: SKARLET_VISUALS_1.3V
+          path: project/build/libs/*.jar
+          if-no-files-found: error
+          
