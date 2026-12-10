@@ -1,4 +1,3 @@
-
 name: Build SKARLET VISUALS 1.3V
 
 on:
@@ -22,6 +21,10 @@ jobs:
           distribution: temurin
           java-version: '21'
 
+      - name: Install Python
+        run: |
+          python3 --version
+
       - name: Find and extract source ZIP
         shell: bash
         run: |
@@ -36,15 +39,18 @@ jobs:
             exit 1
           fi
 
+          echo "Using source archive: $ZIP"
           unzip -q "$ZIP" -d archive
 
           SOURCE=$(find archive -type f -name '*sources*.jar' | head -n 1)
 
           if [ -z "$SOURCE" ]; then
             echo "ERROR: Sources JAR not found."
+            find archive -type f
             exit 1
           fi
 
+          echo "Using sources: $SOURCE"
           unzip -q "$SOURCE" -d project/unpacked
 
           test -f project/unpacked/fabric.mod.json
@@ -61,11 +67,103 @@ jobs:
 
           cp project/unpacked/fabric.mod.json project/src/main/resources/
 
-          if [ -f project/unpacked/skarlet.client.mixins.json ]; then
-            cp project/unpacked/skarlet.client.mixins.json project/src/main/resources/
-          fi
+          find project/unpacked -maxdepth 1 -type f \
+            \( -name '*mixins*.json' -o -name '*.accesswidener' \) \
+            -exec cp {} project/src/main/resources/ \;
+
+      - name: Download Yarn mappings
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          curl -fL \
+            "https://maven.fabricmc.net/net/fabricmc/yarn/1.21.4+build.8/yarn-1.21.4+build.8-v2.jar" \
+            -o yarn-mappings.jar
+
+          mkdir -p mappings
+          unzip -q yarn-mappings.jar mappings/mappings.tiny -d mappings
+
+          test -f mappings/mappings/mappings.tiny
+
+      - name: Convert Intermediary names to Yarn names
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          python3 <<'PY'
+          import re
+          from pathlib import Path
+
+          mapping_file = Path("mappings/mappings/mappings.tiny")
+          source_root = Path("project/src/main/java")
+
+          lines = mapping_file.read_text(encoding="utf-8").splitlines()
+
+          header = lines[0].split("\t")
+          if len(header) < 6 or header[0] != "tiny":
+              raise SystemExit("ERROR: Unsupported Tiny mappings format")
+
+          namespaces = header[3:]
+          if "intermediary" not in namespaces or "named" not in namespaces:
+              raise SystemExit("ERROR: Intermediary or named namespace missing")
+
+          intermediary_index = namespaces.index("intermediary")
+          named_index = namespaces.index("named")
+
+          replacements = {}
+
+          for line in lines[1:]:
+              parts = line.split("\t")
+
+              if not parts:
+                  continue
+
+              if parts[0] == "c":
+                  names = parts[1:]
+              elif len(parts) > 2 and parts[1] in ("m", "f"):
+                  names = parts[3:]
+              else:
+                  continue
+
+              if len(names) <= max(intermediary_index, named_index):
+                  continue
+
+              old = names[intermediary_index]
+              new = names[named_index]
+
+              if old and new and old != new:
+                  if old.startswith(("class_", "method_", "field_")):
+                      replacements[old] = new
+
+          print("Loaded mappings:", len(replacements))
+
+          pattern = re.compile(
+              r"\b(?:class|method|field)_\d+\b"
+          )
+
+          java_files = list(source_root.rglob("*.java"))
+          if not java_files:
+              raise SystemExit("ERROR: No Java source files found")
+
+          changed = 0
+
+          for path in java_files:
+              original = path.read_text(encoding="utf-8")
+              updated = pattern.sub(
+                  lambda match: replacements.get(match.group(0), match.group(0)),
+                  original
+              )
+
+              if updated != original:
+                  path.write_text(updated, encoding="utf-8")
+                  changed += 1
+
+          print("Java files:", len(java_files))
+          print("Files converted:", changed)
+          PY
 
       - name: Create Gradle settings
+        shell: bash
         run: |
           cat > project/settings.gradle <<'EOF'
           pluginManagement {
@@ -82,6 +180,7 @@ jobs:
           EOF
 
       - name: Create Gradle build
+        shell: bash
         run: |
           cat > project/build.gradle <<'EOF'
           plugins {
@@ -100,7 +199,8 @@ jobs:
 
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
-              mappings 'net.fabricmc:intermediary:1.21.4:v2'
+              mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
+
               modImplementation 'net.fabricmc:fabric-loader:0.16.10'
               modImplementation 'net.fabricmc.fabric-api:fabric-api:0.119.3+1.21.4'
           }
@@ -108,6 +208,10 @@ jobs:
           java {
               sourceCompatibility = JavaVersion.VERSION_21
               targetCompatibility = JavaVersion.VERSION_21
+          }
+
+          tasks.withType(JavaCompile).configureEach {
+              options.encoding = 'UTF-8'
           }
           EOF
 
@@ -117,7 +221,7 @@ jobs:
           gradle-version: '8.11'
 
       - name: Build mod
-        run: gradle -p project clean build --no-daemon
+        run: gradle -p project clean build --no-daemon --stacktrace
 
       - name: Upload final JAR
         uses: actions/upload-artifact@v4
@@ -125,4 +229,4 @@ jobs:
           name: SKARLET_VISUALS_1.3V
           path: project/build/libs/*.jar
           if-no-files-found: error
-          
+          retention-days: 14
