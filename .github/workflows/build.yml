@@ -32,7 +32,7 @@ jobs:
           ZIP=$(find . -maxdepth 1 -type f -name '*.zip' | head -n 1)
 
           if [ -z "$ZIP" ]; then
-            echo "ERROR: Source ZIP not found in repository root."
+            echo "ERROR: Source ZIP not found."
             exit 1
           fi
 
@@ -41,7 +41,7 @@ jobs:
           SOURCE=$(find archive -type f -name '*sources*.jar' | head -n 1)
 
           if [ -z "$SOURCE" ]; then
-            echo "ERROR: Sources JAR not found inside ZIP."
+            echo "ERROR: Sources JAR not found."
             exit 1
           fi
 
@@ -100,7 +100,7 @@ jobs:
 
           dependencies {
               minecraft 'com.mojang:minecraft:1.21.4'
-              mappings 'net.fabricmc:yarn:1.21.4+build.8:v2'
+              mappings 'net.fabricmc:intermediary:1.21.4:v2'
               modImplementation 'net.fabricmc:fabric-loader:0.16.10'
               modImplementation 'net.fabricmc.fabric-api:fabric-api:0.119.3+1.21.4'
           }
